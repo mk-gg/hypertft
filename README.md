@@ -4,7 +4,7 @@ Data-driven Teamfight Tactics analytics — patch-by-patch tier lists, a comp
 builder with live suggestions, and item recommendations, computed from ranked
 matches collected across six regions (NA, EUW, KR, SEA).
 
-**Live:** https://hypertft.mkgg.dev
+<img src="[docs/editor.png](https://i.imgur.com/J1ITfPg.png)" width="250" alt="The rich-text editor">
 
 ## How it works
 
