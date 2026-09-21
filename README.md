@@ -16,7 +16,7 @@ Riot API ──► collector ──► PostgreSQL ──► aggregator ──►
 ```
 
 - **Collector** pulls ranked matches daily (rotating region groups), extracts a
-  compact per-match record at ingest, and discards the raw ~20 KB payload —
+  compact per-match record at ingest, and discards the raw ~20 KB payload making sure that
   storage stays flat as volume grows.
 - **Aggregator** runs in two tiers: a cheap incremental fold of new matches
   into running placement stats every day, and a periodic deep pass that
@@ -35,7 +35,7 @@ GitHub Actions · Cloudflare Pages
 
 | Path | What |
 |---|---|
-| [`backend/`](backend/README.md) | Collector, aggregator, API — setup, schema, and pipeline docs |
+| [`backend/`](backend/README.md) | Collector, aggregator, API (setup), schema, and pipeline docs |
 | [`frontend/`](frontend/) | Astro/React site (tier list, comp builder) |
 | [`backend/deploy/gcp/`](backend/deploy/gcp/README.md) | Optional self-hosted deployment kit |
 | `.github/workflows/` | Daily data-pipeline cron |
