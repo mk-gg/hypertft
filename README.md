@@ -1,6 +1,6 @@
 # HyperTFT
 
-Data-driven Teamfight Tactics analytics — patch-by-patch tier lists, a comp
+Data-driven Teamfight Tactics analytics. Featuring patch-by-patch tier lists, a comp
 builder with live suggestions, and item recommendations, computed from ranked
 matches collected across six regions (NA, EUW, KR, SEA).
 
