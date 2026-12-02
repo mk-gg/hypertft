@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 
 import aiohttp
 
-from collector.cdragon_client import CDragonClient
+from collector.cdragon_client import CDRAGON_PBE_URL, CDragonClient
 from collector.config import (
     ALL_PLATFORMS,
     PLATFORM_TO_REGIONAL,
@@ -199,6 +199,21 @@ async def main(platforms: list[str], limit: int | None) -> None:
                     target_new=target_new,
                 )
                 total_written += written
+
+            # Matches on a newer set than the live CDragon data covers (launch
+            # day lag): use the PBE roster so new ids map to clean keys.
+            current_set = patch_data.set_number if patch_data else 0
+            if storage.max_set_seen > current_set:
+                logger.warning(
+                    "Matches are on set %d but CDragon latest has set %d — "
+                    "trying PBE data.", storage.max_set_seen, current_set,
+                )
+                pbe_data = await cdragon.fetch_patch_data(
+                    CDRAGON_PBE_URL, want_set=storage.max_set_seen
+                )
+                if pbe_data:
+                    storage.upsert_patch_data(pbe_data)
+                    logger.info("PBE patch data saved — set %d.", pbe_data.set_number)
 
         # Update run metadata
         storage.upsert_meta(

@@ -51,6 +51,9 @@ class CollectorStorage:
 
     def __init__(self, pool: ConnectionPool) -> None:
         self._pool = pool
+        # Highest tft_set_number written this run — lets the collector notice
+        # a set CDragon's live data doesn't cover yet.
+        self.max_set_seen: int = 0
 
     # ── Matches ──────────────────────────────────────────────────────────────
 
@@ -90,19 +93,25 @@ class CollectorStorage:
             participants = extract_slim_participants(match_data)
             if not participants:
                 continue
+            set_number = match_data.get("info", {}).get("tft_set_number")
+            set_number = int(set_number) if set_number else None
+            if set_number:
+                self.max_set_seen = max(self.max_set_seen, set_number)
             slim_params.append(
-                (match_id, region, _resolve_patch(match_data), Json(participants))
+                (match_id, region, _resolve_patch(match_data), set_number,
+                 Json(participants))
             )
         if not slim_params:
             return 0
 
-        ledger_params = [(m, r, p) for m, r, p, _ in slim_params]
+        ledger_params = [(m, r, p) for m, r, p, _, _ in slim_params]
         with self._pool.connection() as conn:
             cur = conn.cursor()
             cur.executemany(
                 """
-                INSERT INTO match_slim (match_id, region, tft_patch, participants)
-                VALUES (%s, %s, %s, %s)
+                INSERT INTO match_slim
+                    (match_id, region, tft_patch, set_number, participants)
+                VALUES (%s, %s, %s, %s, %s)
                 ON CONFLICT (match_id) DO NOTHING
                 """,
                 slim_params,

@@ -26,6 +26,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 
 from aggregator.compute import aggregate_comps, norm_unit
+from shared.compute_utils import register_units
 from aggregator.config import AggregatorConfig
 from aggregator.storage import AggregatorStorage
 from shared.cache import create_cache
@@ -72,11 +73,16 @@ def build_name_map(patch_data: dict | None) -> dict[str, str]:
     """
     if not patch_data:
         return {}
-    return {
-        norm_unit(u["id"]): u["name"]
-        for u in patch_data.get("units", [])
-        if u.get("id") and u.get("name")
-    }
+    # Several ids can share one key (Set 18 Lux: 'Lux', 'Lux (Solar)', …).
+    # Keep the shortest name, i.e. the base form.
+    names: dict[str, str] = {}
+    for u in patch_data.get("units", []):
+        if not (u.get("id") and u.get("name")):
+            continue
+        key = norm_unit(u["id"])
+        if key not in names or len(u["name"]) < len(names[key]):
+            names[key] = u["name"]
+    return names
 
 
 def _warn_unknown_items(participants: list[dict], patch_data: dict | None) -> None:
@@ -247,6 +253,10 @@ def main(deep: bool = False, full: bool = False) -> None:
     try:
         # Patch roster, for display-name mapping and warnings.
         patch_data = storage.read_patch_data()
+        # Teach norm_unit the roster's apiName -> key mapping before any slim
+        # row is normalised (new-engine ids like 'DA_18_Akali_AD').
+        n_keys = register_units((patch_data or {}).get("units", []))
+        logger.info("Registered %d unit id mapping(s) from the roster.", n_keys)
         name_map   = build_name_map(patch_data)
 
         # All watermark math uses the DATABASE clock (created_at is assigned

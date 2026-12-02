@@ -16,6 +16,9 @@ from shared.models import ItemModel, PatchData, TraitModel, UnitModel
 logger = logging.getLogger(__name__)
 
 CDRAGON_URL = "https://raw.communitydragon.org/latest/cdragon/tft/en_us.json"
+# PBE usually carries a new set weeks before launch — the fallback when live
+# matches are on a set the `latest` data doesn't have yet.
+CDRAGON_PBE_URL = "https://raw.communitydragon.org/pbe/cdragon/tft/en_us.json"
 
 
 def _strip_prefix(raw: str) -> str:
@@ -29,16 +32,23 @@ class CDragonClient:
     def __init__(self, session: aiohttp.ClientSession) -> None:
         self._session = session
 
-    async def fetch_patch_data(self) -> PatchData | None:
+    async def fetch_patch_data(
+        self, url: str = CDRAGON_URL, want_set: int | None = None
+    ) -> PatchData | None:
         """Pull the full CDragon blob and return a PatchData model.
+
+        Args:
+            url: CDragon data URL (``latest`` by default, or the PBE one).
+            want_set: Parse this set instead of the newest one. Returns None
+                if the blob doesn't contain it.
 
         Returns None if the request fails.
         """
-        logger.info("Fetching CDragon patch data …")
+        logger.info("Fetching CDragon patch data from %s …", url)
 
         try:
             async with self._session.get(
-                CDRAGON_URL,
+                url,
                 timeout=aiohttp.ClientTimeout(total=60),
             ) as resp:
                 if resp.status != 200:
@@ -49,16 +59,22 @@ class CDragonClient:
             logger.error("CDragon fetch failed: %s", exc)
             return None
 
-        return self._parse(raw)
+        return self._parse(raw, want_set)
 
     # ── Parsing ────────────────────────────────────────────────────────────
 
-    def _parse(self, raw: dict[str, Any]) -> PatchData:
+    def _parse(self, raw: dict[str, Any], want_set: int | None = None) -> PatchData | None:
         sets = raw.get("sets", {})
-        latest_key = max(
-            sets.keys(),
-            key=lambda k: int(k) if str(k).isdigit() else 0,
-        )
+        if want_set is not None:
+            if str(want_set) not in sets:
+                logger.warning("CDragon data has no set %d.", want_set)
+                return None
+            latest_key = str(want_set)
+        else:
+            latest_key = max(
+                sets.keys(),
+                key=lambda k: int(k) if str(k).isdigit() else 0,
+            )
         current_set = sets[latest_key]
 
         patch = (

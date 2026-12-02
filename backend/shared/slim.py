@@ -98,6 +98,7 @@ def slim_to_participants(
     slim_participants: list[dict],
     region: str,
     tft_patch: str,
+    set_number: int | None = None,
 ) -> list[dict]:
     """Convert stored slim participants into aggregation participant dicts.
 
@@ -110,6 +111,9 @@ def slim_to_participants(
             ``match_slim`` row.
         region: The row's collection region (e.g. ``na1``).
         tft_patch: The row's TFT display patch (e.g. ``17.6``).
+        set_number: The match's own ``tft_set_number`` (``match_slim.set_number``).
+            ``None`` for rows written before that column existed, which fall
+            back to guessing each board's set from its unit ids.
 
     Returns:
         One participant dict per board, ready for aggregation.
@@ -117,6 +121,15 @@ def slim_to_participants(
     try:
         expected_set = int(tft_patch.split(".")[0])
     except (ValueError, IndexError):
+        expected_set = None
+
+    if set_number is not None:
+        # Riot's own set number covers the whole match: no per-board guessing.
+        if expected_set is not None and set_number != expected_set:
+            logger.warning(
+                "Dropping match: set %d stored under patch %s", set_number, tft_patch
+            )
+            return []
         expected_set = None
 
     out: list[dict] = []

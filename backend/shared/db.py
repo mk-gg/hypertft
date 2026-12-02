@@ -73,6 +73,9 @@ _SCHEMA_STATEMENTS: tuple[str, ...] = (
     "ON match_slim (tft_patch)",
     "CREATE INDEX IF NOT EXISTS idx_match_slim_created_at "
     "ON match_slim (created_at)",
+    # Riot's own info.tft_set_number. NULL on rows written before it existed;
+    # those fall back to guessing the set from unit ids.
+    "ALTER TABLE match_slim ADD COLUMN IF NOT EXISTS set_number INTEGER",
     """
     CREATE TABLE IF NOT EXISTS comp_stats (
         patch       TEXT             NOT NULL,

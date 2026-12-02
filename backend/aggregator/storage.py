@@ -78,13 +78,15 @@ class AggregatorStorage:
             with conn.cursor(name="slim_patch_scan") as cur:
                 cur.itersize = 2000
                 cur.execute(
-                    "SELECT region, participants FROM match_slim "
+                    "SELECT region, set_number, participants FROM match_slim "
                     "WHERE tft_patch = %s AND created_at <= %s",
                     (patch, until),
                 )
-                for region, slim in cur:
+                for region, set_number, slim in cur:
                     match_count += 1
-                    participants.extend(slim_to_participants(slim, region, patch))
+                    participants.extend(
+                        slim_to_participants(slim, region, patch, set_number)
+                    )
         return participants, match_count
 
     def load_new_participants(
@@ -107,19 +109,21 @@ class AggregatorStorage:
                 cur.itersize = 2000
                 if since is None:
                     cur.execute(
-                        "SELECT region, tft_patch, participants FROM match_slim "
+                        "SELECT region, tft_patch, set_number, participants FROM match_slim "
                         "WHERE created_at <= %s",
                         (until,),
                     )
                 else:
                     cur.execute(
-                        "SELECT region, tft_patch, participants FROM match_slim "
+                        "SELECT region, tft_patch, set_number, participants FROM match_slim "
                         "WHERE created_at > %s AND created_at <= %s",
                         (since, until),
                     )
-                for region, patch, slim in cur:
+                for region, patch, set_number, slim in cur:
                     match_count += 1
-                    participants.extend(slim_to_participants(slim, region, patch))
+                    participants.extend(
+                        slim_to_participants(slim, region, patch, set_number)
+                    )
         return participants, match_count
 
     def comp_patch_counts(self) -> dict[str, int]:
