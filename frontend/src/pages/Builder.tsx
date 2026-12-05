@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type SetStateAction } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type SetStateAction } from 'react'
+import { createPortal } from 'react-dom'
 import { useSearchParams } from 'react-router-dom'
-import { Eraser, Search, Undo2, X } from 'lucide-react'
+import { ChevronUp, Eraser, Search, Undo2, X } from 'lucide-react'
 import { postSuggest } from '@/lib/api'
 import type { SetUnit, Suggest } from '@/lib/types'
 import { usePatch } from '@/lib/patch'
@@ -10,6 +11,15 @@ import { ItemIcon, prettyId, Tile, UnitIcon } from '@/components/Icon'
 import { PatchSelect } from '@/components/PatchSelect'
 import { Card, Empty, Segmented, Skeleton } from '@/components/ui'
 import { TraitStrip } from '@/components/TraitStrip'
+import { usePointerDrag, type DragPayload, type DragState } from '@/lib/usePointerDrag'
+import { useMedia } from '@/lib/useMedia'
+
+type DragApi = {
+  begin: (e: ReactPointerEvent, payload: DragPayload, key: string) => void
+  wasDrag: () => boolean
+  over: number | null
+  dragging: DragPayload | null
+}
 
 const ROWS = 4
 const COLS = 7
@@ -64,8 +74,25 @@ export function Builder() {
   const loadComp = (refs: string[]) =>
     setBoard(spread(refs.map((r) => roster.unit(r)?.key).filter(Boolean) as string[]))
 
+  const onDrop = (p: DragPayload, hex: number | null) => {
+    if (p.kind === 'hex') {
+      if (hex === null) remove(p.from) // dragged off the board
+      else if (hex !== p.from) move(p.from, hex)
+      return
+    }
+    if (hex === null) return
+    setBoard((b) => {
+      const next = b.map((k) => (k === p.key ? null : k)) // moving a unit already on the board
+      next[hex] = p.key
+      return next
+    })
+  }
+  const { drag, begin, wasDrag } = usePointerDrag(onDrop)
+  const dragApi: DragApi = { begin, wasDrag, over: drag?.over ?? null, dragging: drag?.payload ?? null }
+  const desktop = useMedia('(min-width: 1024px)')
+
   return (
-    <main className="mx-auto max-w-6xl px-4 pb-20 pt-8 fade-in">
+    <main className={cn('mx-auto max-w-6xl px-4 pt-8 fade-in', desktop || !keys.length ? 'pb-20' : 'pb-36')}>
       <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">Team builder</h1>
@@ -79,17 +106,28 @@ export function Builder() {
           <BoardView
             board={board}
             onRemove={remove}
-            onMove={move}
-            onDropUnit={place}
             onClear={() => setBoard(Array(SLOTS).fill(null))}
             onUndo={undo}
             canUndo={canUndo}
+            drag={dragApi}
           />
-          <Picker active={keys} full={keys.length >= SLOTS} onPick={(u) => (keys.includes(u.key) ? setBoard((b) => b.map((k) => (k === u.key ? null : k))) : place(u.key))} />
+          <Picker drag={dragApi} active={keys} full={keys.length >= SLOTS} onPick={(u) => (keys.includes(u.key) ? setBoard((b) => b.map((k) => (k === u.key ? null : k))) : place(u.key))} />
         </div>
-        <Panels units={keys} patch={patch} onAdd={(r) => { const k = roster.unit(r)?.key; if (k) place(k) }} onSwap={swapIn} onLoad={loadComp} />
+        <Panels desktop={desktop} units={keys} patch={patch} onAdd={(r) => { const k = roster.unit(r)?.key; if (k) place(k) }} onSwap={swapIn} onLoad={loadComp} />
       </div>
+      {drag && createPortal(<DragGhost drag={drag} />, document.body)}
     </main>
+  )
+}
+
+function DragGhost({ drag }: { drag: DragState }) {
+  return (
+    <div
+      className="pointer-events-none fixed left-0 top-0 z-50 drop-shadow-xl"
+      style={{ transform: `translate(${drag.x}px, ${drag.y}px) translate(-50%, -70%) scale(1.08)` }}
+    >
+      <UnitIcon refName={drag.key} size={52} />
+    </div>
   )
 }
 
@@ -142,27 +180,17 @@ function spread(keys: string[]): Board {
 
 /* ── Board ────────────────────────────────────────────────────────────── */
 
-function BoardView({ board, onRemove, onMove, onDropUnit, onClear, onUndo, canUndo }: {
+function BoardView({ board, onRemove, onClear, onUndo, canUndo, drag }: {
   board: Board
   onRemove: (i: number) => void
-  onMove: (from: number, to: number) => void
-  onDropUnit: (key: string, at: number) => void
   onClear: () => void
   onUndo: () => void
   canUndo: boolean
+  drag: DragApi
 }) {
   const roster = useRoster()
-  const [over, setOver] = useState<number | null>(null)
+  const over = drag.over
   const count = board.filter(Boolean).length
-
-  const drop = (i: number) => (e: DragEvent) => {
-    e.preventDefault()
-    setOver(null)
-    const from = e.dataTransfer.getData('hex')
-    const key = e.dataTransfer.getData('unit')
-    if (from) onMove(Number(from), i)
-    else if (key) onDropUnit(key, i)
-  }
 
   return (
     <Card className="p-4 sm:p-5">
@@ -194,28 +222,25 @@ function BoardView({ board, onRemove, onMove, onDropUnit, onClear, onUndo, canUn
               const key = board[i]
               const u = key ? roster.unit(key) : undefined
               return (
-                <div
-                  key={c}
-                  onDragOver={(e) => { e.preventDefault(); setOver(i) }}
-                  onDragLeave={() => setOver((o) => (o === i ? null : o))}
-                  onDrop={drop(i)}
-                  className="relative aspect-[0.88] w-full"
-                >
+                <div key={c} data-hex={i} className="relative aspect-[0.88] w-full">
                   <div
                     className={cn(
                       'absolute inset-0 transition-colors duration-150',
-                      over === i ? 'bg-accent-soft' : key ? 'bg-transparent' : 'bg-surface',
+                      over === i ? 'bg-accent/30' : key ? 'bg-transparent' : drag.dragging ? 'bg-surface-2' : 'bg-surface',
                     )}
                     style={{ clipPath: HEX }}
                   />
                   {key && (
                     <button
-                      draggable
-                      onDragStart={(e) => e.dataTransfer.setData('hex', String(i))}
-                      onClick={() => onRemove(i)}
-                      title={`${u?.name ?? key} — click to remove, drag to move`}
+                      onPointerDown={(e) => drag.begin(e, { kind: 'hex', from: i }, key)}
+                      onClick={() => { if (!drag.wasDrag()) onRemove(i) }}
+                      onContextMenu={(e) => e.preventDefault()}
+                      title={`${u?.name ?? key} — tap to remove, drag to move`}
                       aria-label={`Remove ${u?.name ?? key}`}
-                      className="group/hex absolute inset-0 grid place-items-center transition-transform duration-150 hover:scale-[1.04] active:scale-95 fade-in"
+                      className={cn(
+                        'no-callout group/hex absolute inset-0 grid place-items-center transition-[transform,opacity] duration-150 hover:scale-[1.04] active:scale-95 fade-in',
+                        drag.dragging?.kind === 'hex' && drag.dragging.from === i && 'opacity-30',
+                      )}
                       style={{ clipPath: HEX, background: u ? roster.colorFor(u.cost) : 'var(--line)' }}
                     >
                       <span className="absolute inset-[3px] grid place-items-center overflow-hidden bg-surface" style={{ clipPath: HEX }}>
@@ -226,6 +251,11 @@ function BoardView({ board, onRemove, onMove, onDropUnit, onClear, onUndo, canUn
                       </span>
                     </button>
                   )}
+                  {key && (
+                    <span className="pointer-events-none absolute -bottom-[3px] left-1/2 z-10 max-w-[118%] -translate-x-1/2 truncate rounded-md bg-bg/90 px-1 text-[9px] font-medium leading-[14px] shadow-sm ring-1 ring-line sm:text-[10px]">
+                      {u?.name ?? key}
+                    </span>
+                  )}
                 </div>
               )
             })}
@@ -233,7 +263,7 @@ function BoardView({ board, onRemove, onMove, onDropUnit, onClear, onUndo, canUn
         ))}
       </div>
       {!count ? (
-        <p className="mt-3 text-center text-xs text-muted">Tap or drag champions from below onto the board.</p>
+        <p className="mt-3 text-center text-xs text-muted">Tap a champion below to add it, or drag it to a spot (press and hold on touch).</p>
       ) : count === SLOTS ? (
         <p className="mt-3 text-center text-xs text-muted">The board is full. Remove a champion to add another.</p>
       ) : null}
@@ -255,7 +285,7 @@ function HexFace({ unit, name }: { unit?: SetUnit; name: string }) {
 
 /* ── Champion picker ──────────────────────────────────────────────────── */
 
-function Picker({ active, full, onPick }: { active: string[]; full: boolean; onPick: (u: SetUnit) => void }) {
+function Picker({ active, full, onPick, drag }: { active: string[]; full: boolean; onPick: (u: SetUnit) => void; drag: DragApi }) {
   const roster = useRoster()
   const [q, setQ] = useState('')
   const [cost, setCost] = useState<number | 'all'>('all')
@@ -317,12 +347,12 @@ function Picker({ active, full, onPick }: { active: string[]; full: boolean; onP
             return (
               <button
                 key={u.key}
-                draggable
-                onDragStart={(e) => e.dataTransfer.setData('unit', u.key)}
-                onClick={() => onPick(u)}
+                onPointerDown={(e) => { if (!(full && !on)) drag.begin(e, { kind: 'unit', key: u.key }, u.key) }}
+                onClick={() => { if (!drag.wasDrag()) onPick(u) }}
+                onContextMenu={(e) => e.preventDefault()}
                 aria-pressed={on}
                 disabled={full && !on}
-                className={cn('group flex flex-col disabled:opacity-40 disabled:pointer-events-none items-center gap-1 rounded-xl p-1 transition-all duration-150 hover:bg-surface active:scale-95', on && 'bg-accent-soft')}
+                className={cn('no-callout group flex flex-col disabled:opacity-40 disabled:pointer-events-none items-center gap-1 rounded-xl p-1 transition-all duration-150 hover:bg-surface active:scale-95', on && 'bg-accent-soft')}
               >
                 <UnitIcon unit={u} size={48} className="transition-transform group-hover:-translate-y-0.5" />
                 <span className="w-full truncate text-center text-[11px] leading-tight text-muted group-hover:text-fg">{u.name}</span>
@@ -339,7 +369,8 @@ function Picker({ active, full, onPick }: { active: string[]; full: boolean; onP
 
 type Tab = 'comps' | 'add' | 'swap' | 'items'
 
-function Panels({ units, patch, onAdd, onSwap, onLoad }: {
+function Panels({ desktop, units, patch, onAdd, onSwap, onLoad: load }: {
+  desktop: boolean
   units: string[]
   patch: string
   onAdd: (ref: string) => void
@@ -347,6 +378,8 @@ function Panels({ units, patch, onAdd, onSwap, onLoad }: {
   onLoad: (refs: string[]) => void
 }) {
   const [tab, setTab] = useState<Tab>('comps')
+  const [open, setOpen] = useState(false) // mobile sheet
+  const onLoad = (refs: string[]) => { load(refs); if (!desktop) setOpen(false) }
   const [res, setRes] = useState<Suggest | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -365,9 +398,51 @@ function Panels({ units, patch, onAdd, onSwap, onLoad }: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sig, patch])
 
-  return (
-    <Card className="flex flex-col self-start overflow-hidden lg:sticky lg:top-20 lg:max-h-[calc(100vh-6rem)]">
-      <div className="border-b border-line p-3">
+  useEffect(() => {
+    if (desktop || !open) return
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false) }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [desktop, open])
+
+  // On phones the panel is a bottom sheet; it only appears once there's a board.
+  if (!desktop && !units.length) return null
+  const sheet = !desktop
+  const summary = loading && !res
+    ? 'Finding suggestions…'
+    : res?.superset_avg != null
+      ? `Avg ${res.superset_avg.toFixed(2)} · ${res.superset_n} games · ${res.suggested_comps.length} comps`
+      : 'Suggestions'
+
+  const body = (
+    <>
+    {sheet && open && <div className="fixed inset-0 z-30 bg-black/30 fade-in" onClick={() => setOpen(false)} />}
+    <Card
+      className={cn(
+        'flex flex-col overflow-hidden',
+        sheet
+          ? 'fixed inset-x-0 bottom-0 z-40 rounded-b-none border-x-0 border-b-0 shadow-[0_-8px_30px_rgba(0,0,0,0.12)] pb-[env(safe-area-inset-bottom)]'
+          : 'self-start lg:sticky lg:top-20 lg:max-h-[calc(100vh-6rem)]',
+      )}
+    >
+      {sheet && (
+        <button
+          onClick={() => setOpen((o) => !o)}
+          aria-expanded={open}
+          className="flex w-full flex-col items-center gap-2 px-4 pb-3 pt-2 text-left"
+        >
+          <span className="h-1 w-10 rounded-full bg-line" />
+          <span className="flex w-full items-center justify-between gap-3">
+            <span className="text-sm font-medium">Suggestions</span>
+            <span className="flex items-center gap-2 text-xs text-muted tabular">
+              {summary}
+              <ChevronUp size={16} className={cn('transition-transform duration-200', open && 'rotate-180')} />
+            </span>
+          </span>
+        </button>
+      )}
+      <div className={cn('flex min-h-0 flex-col', sheet && 'transition-[max-height] duration-300 ease-out', sheet && (open ? 'max-h-[70vh]' : 'max-h-0'))}>
+      <div className={cn('border-b border-line p-3', sheet && 'pt-0')}>
         <Segmented
           size="sm"
           value={tab}
@@ -387,7 +462,7 @@ function Panels({ units, patch, onAdd, onSwap, onLoad }: {
           </p>
         )}
       </div>
-      <div className={cn('min-h-[240px] overflow-y-auto scroll-thin transition-opacity', loading && res && 'opacity-60')}>
+      <div className={cn('overflow-y-auto scroll-thin transition-opacity', !sheet && 'min-h-[240px]', sheet && 'min-h-[200px] overscroll-contain', loading && res && 'opacity-60')}>
         {!units.length ? (
           <Empty title="Your board is empty" hint="Add a few champions and suggestions will show up here." />
         ) : error ? (
@@ -426,8 +501,12 @@ function Panels({ units, patch, onAdd, onSwap, onLoad }: {
           <ItemsList res={res} />
         )}
       </div>
+      </div>
     </Card>
+    </>
   )
+  // Fixed positioning must escape the page's animated (transformed) container.
+  return sheet ? createPortal(body, document.body) : body
 }
 
 function UnitRow({ refName }: { refName: string }) {
