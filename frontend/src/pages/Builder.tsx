@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type SetStateAction } from 'react'
 import { createPortal } from 'react-dom'
 import { useSearchParams } from 'react-router-dom'
-import { ChevronUp, Eraser, Search, Undo2, X } from 'lucide-react'
+import { ArrowLeftRight, ArrowRight, ChevronUp, Eraser, Plus, Search, Undo2, X } from 'lucide-react'
 import { postSuggest } from '@/lib/api'
 import type { ItemStat, SetUnit, Suggest } from '@/lib/types'
 import { usePatch } from '@/lib/patch'
@@ -48,7 +48,7 @@ export function Builder() {
   const place = (key: string, at?: number) =>
     setBoard((b) => {
       const next = [...b]
-      const target = at ?? next.indexOf(null)
+      const target = at ?? nextFree(next)
       if (target < 0) return b
       next[target] = key
       return next
@@ -67,13 +67,25 @@ export function Builder() {
     setBoard((b) => {
       const i = out ? b.indexOf(out) : -1
       const next = [...b]
-      const target = i >= 0 ? i : next.indexOf(null)
+      const target = i >= 0 ? i : nextFree(next)
       if (target >= 0) next[target] = inn
       return next
     })
   }
   const loadComp = (refs: string[]) =>
     setBoard(spread(refs.map((r) => roster.unit(r)?.key).filter(Boolean) as string[]))
+
+  const addMany = (refs: string[]) =>
+    setBoard((b) => {
+      const next = [...b]
+      for (const r of refs) {
+        const k = roster.unit(r)?.key
+        const at = nextFree(next)
+        if (!k || next.includes(k) || at < 0) continue
+        next[at] = k
+      }
+      return next
+    })
 
   const onDrop = (p: DragPayload, hex: number | null) => {
     if (p.kind === 'hex') {
@@ -116,7 +128,16 @@ export function Builder() {
           />
           <Picker drag={dragApi} active={keys} full={keys.length >= SLOTS} onPick={(u) => (keys.includes(u.key) ? setBoard((b) => b.map((k) => (k === u.key ? null : k))) : place(u.key))} />
         </div>
-        <Panels desktop={desktop} units={keys} patch={patch} onAdd={(r) => { const k = roster.unit(r)?.key; if (k) place(k) }} onSwap={swapIn} onLoad={loadComp} />
+        <Panels
+          desktop={desktop}
+          units={keys}
+          patch={patch}
+          full={keys.length >= SLOTS}
+          onAdd={(r) => { const k = roster.unit(r)?.key; if (k) place(k) }}
+          onAddMany={addMany}
+          onSwap={swapIn}
+          onLoad={loadComp}
+        />
       </div>
       {drag && createPortal(<DragGhost drag={drag} />, document.body)}
     </main>
@@ -171,13 +192,15 @@ function useBoardHistory() {
   return { board, setBoard, reset, undo, canUndo: depth > 0 }
 }
 
+/** Fill order: back row first, centred outwards — reads like a real board. */
+const FILL_ORDER = Array.from({ length: SLOTS }, (_, i) => i).sort(
+  (a, z) => Math.floor(z / COLS) - Math.floor(a / COLS) || Math.abs((a % COLS) - 3) - Math.abs((z % COLS) - 3),
+)
+const nextFree = (b: Board) => FILL_ORDER.find((i) => !b[i]) ?? -1
+
 function spread(keys: string[]): Board {
   const b: Board = Array(SLOTS).fill(null)
-  // Fill from the back row forward, centred — reads like a real board.
-  const order = Array.from({ length: SLOTS }, (_, i) => i).sort(
-    (a, z) => Math.floor(z / COLS) - Math.floor(a / COLS) || Math.abs((a % COLS) - 3) - Math.abs((z % COLS) - 3),
-  )
-  keys.slice(0, SLOTS).forEach((k, i) => (b[order[i]] = k))
+  keys.slice(0, SLOTS).forEach((k, i) => (b[FILL_ORDER[i]] = k))
   return b
 }
 
@@ -374,8 +397,10 @@ function Picker({ active, full, onPick, drag }: { active: string[]; full: boolea
 
 type Tab = 'comps' | 'add' | 'swap' | 'items'
 
-function Panels({ desktop, units, patch, onAdd, onSwap, onLoad: load }: {
+function Panels({ desktop, units, patch, full, onAdd, onAddMany, onSwap, onLoad: load }: {
   desktop: boolean
+  full: boolean
+  onAddMany: (refs: string[]) => void
   units: string[]
   patch: string
   onAdd: (ref: string) => void
@@ -385,6 +410,9 @@ function Panels({ desktop, units, patch, onAdd, onSwap, onLoad: load }: {
   const [tab, setTab] = useState<Tab>('comps')
   const [open, setOpen] = useState(false) // mobile sheet
   const card = useUnitCard()
+  const roster = useRoster()
+  // Never suggest adding something that's already on the board.
+  const onBoard = useMemo(() => new Set(units.map(norm)), [units])
   const onLoad = (refs: string[]) => { load(refs); if (!desktop) setOpen(false) }
   const [res, setRes] = useState<Suggest | null>(null)
   const [loading, setLoading] = useState(false)
@@ -403,6 +431,8 @@ function Panels({ desktop, units, patch, onAdd, onSwap, onLoad: load }: {
     return () => clearTimeout(t)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sig, patch])
+
+  const additions = res?.additions.filter((a) => !onBoard.has(norm(roster.unit(a.unit)?.key ?? a.unit)))
 
   // Let unit cards show "best items on this board" for units we have stats for.
   useEffect(() => {
@@ -466,15 +496,15 @@ function Panels({ desktop, units, patch, onAdd, onSwap, onLoad: load }: {
           onChange={setTab}
           className="flex w-full [&>button]:flex-1"
           options={[
-            { value: 'comps', label: 'Comps' },
-            { value: 'add', label: 'Add' },
-            { value: 'swap', label: 'Swap' },
+            { value: 'comps', label: <TabLabel text="Comps" n={res?.suggested_comps.length} /> },
+            { value: 'add', label: <TabLabel text="Add" n={additions?.length} /> },
+            { value: 'swap', label: <TabLabel text="Swap" n={res?.mutations.length} /> },
             { value: 'items', label: 'Items' },
           ]}
         />
         {res && res.superset_avg != null && (
           <p className="mt-3 px-1 text-xs text-muted">
-            Boards containing these units average <span className="font-semibold text-fg tabular">{res.superset_avg.toFixed(2)}</span>
+            Boards with these units place <span className="font-semibold text-fg tabular">{res.superset_avg.toFixed(2)}</span> on average
             <span className="tabular"> · {res.superset_n} games</span>
           </p>
         )}
@@ -487,31 +517,39 @@ function Panels({ desktop, units, patch, onAdd, onSwap, onLoad: load }: {
         ) : !res ? (
           <Skeleton rows={4} />
         ) : tab === 'comps' ? (
-          <CompsList res={res} onLoad={onLoad} />
+          <CompsList res={res} board={units} full={full} onLoad={onLoad} onAddMany={onAddMany} />
         ) : tab === 'add' ? (
-          <List
-            empty="No additions found for this board."
-            rows={res.additions.map((a) => ({
+          <ActionList
+            legend="Champions to add, with how much they change your average placement. Lower is better."
+            empty="No additions found for this board yet."
+            rows={(additions ?? []).map((a) => ({
               key: a.unit,
               left: <UnitRow refName={a.unit} />,
               avg: a.avg, delta: a.delta, n: a.n,
-              onClick: () => onAdd(a.unit),
+              action: { label: `Add ${roster.unit(a.unit)?.name ?? a.unit}`, icon: <Plus size={15} />, disabled: full, onClick: () => onAdd(a.unit) },
             }))}
           />
         ) : tab === 'swap' ? (
-          <List
-            empty="No swaps found for this board."
+          <ActionList
+            legend="Replace one champion with another. The number is the change in average placement; lower is better."
+            empty="No swaps found for this board yet."
             rows={res.mutations.map((m) => ({
               key: m.unit_out + m.unit_in,
               left: (
-                <span className="flex items-center gap-2">
-                  <UnitIcon refName={m.unit_out} size={30} className="opacity-60" />
-                  <span className="text-muted">→</span>
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <span className="relative shrink-0">
+                    <UnitIcon refName={m.unit_out} size={30} className="opacity-50 grayscale" />
+                  </span>
+                  <ArrowRight size={13} className="shrink-0 text-muted" />
                   <UnitRow refName={m.unit_in} />
                 </span>
               ),
               avg: m.avg, delta: m.delta, n: m.n,
-              onClick: () => onSwap(m.unit_out, m.unit_in),
+              action: {
+                label: `Swap ${roster.unit(m.unit_out)?.name ?? m.unit_out} for ${roster.unit(m.unit_in)?.name ?? m.unit_in}`,
+                icon: <ArrowLeftRight size={15} />,
+                onClick: () => onSwap(m.unit_out, m.unit_in),
+              },
             }))}
           />
         ) : (
@@ -526,6 +564,18 @@ function Panels({ desktop, units, patch, onAdd, onSwap, onLoad: load }: {
   return sheet ? createPortal(body, document.body) : body
 }
 
+function TabLabel({ text, n }: { text: string; n?: number }) {
+  return (
+    <span className="inline-flex items-center gap-1.5">
+      {text}
+      {n ? <span className="rounded-full bg-surface-2 px-1.5 text-[10px] leading-4 text-muted tabular">{n}</span> : null}
+    </span>
+  )
+}
+
+/** Below this many games a stat is shown, but marked as noisy. */
+const FEW_GAMES = 10
+
 function UnitRow({ refName }: { refName: string }) {
   const r = useRoster()
   return (
@@ -537,69 +587,155 @@ function UnitRow({ refName }: { refName: string }) {
 }
 
 function Stat({ avg, delta, n }: { avg: number; delta: number; n: number }) {
+  const few = n < FEW_GAMES
   return (
-    <span className="shrink-0 text-right">
+    <span
+      className={cn('shrink-0 text-right', few && 'opacity-60')}
+      title={`Average placement ${avg.toFixed(2)} over ${n} games${few ? ' (few games, treat with care)' : ''}`}
+    >
       <span className={cn('block text-sm font-semibold tabular', deltaClass(delta))}>{fmtDelta(delta)}</span>
-      <span className="block text-[11px] text-muted tabular">{avg.toFixed(2)} · {n}</span>
+      <span className="block text-[11px] text-muted tabular">avg {avg.toFixed(2)} · {n}{few ? ' games · few' : ' games'}</span>
     </span>
   )
 }
 
-function List({ rows, empty }: { rows: { key: string; left: React.ReactNode; avg: number; delta: number; n: number; onClick: () => void }[]; empty: string }) {
-  if (!rows.length) return <Empty title={empty} />
+function Legend({ children }: { children: React.ReactNode }) {
+  return <p className="px-4 pb-1 pt-3 text-[11px] leading-relaxed text-muted">{children}</p>
+}
+
+type Row = {
+  key: string
+  left: React.ReactNode
+  avg: number
+  delta: number
+  n: number
+  action: { label: string; icon: React.ReactNode; onClick: () => void; disabled?: boolean }
+}
+
+function ActionList({ rows, empty, legend }: { rows: Row[]; empty: string; legend: string }) {
+  if (!rows.length) return <Empty title={empty} hint="Suggestions appear as more games are played with these champions." />
   return (
-    <ul className="p-2">
-      {rows.map((r) => (
-        <li key={r.key}>
-          <button onClick={r.onClick} className="flex w-full items-center justify-between gap-3 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-surface fade-in">
-            {r.left}
-            <Stat avg={r.avg} delta={r.delta} n={r.n} />
-          </button>
-        </li>
-      ))}
-    </ul>
+    <>
+      <Legend>{legend}</Legend>
+      <ul className="p-2">
+        {rows.map((r) => (
+          <li key={r.key}>
+            <button
+              onClick={r.action.onClick}
+              disabled={r.action.disabled}
+              aria-label={r.action.label}
+              title={r.action.disabled ? 'The board is full' : r.action.label}
+              className="group flex w-full items-center gap-3 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-surface disabled:cursor-not-allowed disabled:opacity-50 fade-in"
+            >
+              <span className="min-w-0 flex-1">{r.left}</span>
+              <Stat avg={r.avg} delta={r.delta} n={r.n} />
+              <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-surface text-muted transition-colors group-hover:bg-accent group-hover:text-bg group-disabled:bg-surface group-disabled:text-muted">
+                {r.action.icon}
+              </span>
+            </button>
+          </li>
+        ))}
+      </ul>
+    </>
   )
 }
 
-function CompsList({ res, onLoad }: { res: Suggest; onLoad: (refs: string[]) => void }) {
+function CompsList({ res, board, full, onLoad, onAddMany }: {
+  res: Suggest
+  board: string[]
+  full: boolean
+  onLoad: (refs: string[]) => void
+  onAddMany: (refs: string[]) => void
+}) {
+  const roster = useRoster()
   if (!res.suggested_comps.length) return <Empty title="No similar comps yet" hint="Try a different combination or an earlier patch." />
+  const have = new Set(board.map(norm))
+  const isMissing = (u: string) => !have.has(norm(roster.unit(u)?.key ?? u))
   return (
-    <ul className="flex flex-col gap-1 p-2">
-      {res.suggested_comps.map((c, i) => {
-        const missing = new Set(c.missing)
-        return (
-          <li key={i}>
-            <button onClick={() => onLoad(c.units)} title="Load onto board" className="w-full rounded-xl px-2.5 py-2.5 text-left transition-colors hover:bg-surface fade-in">
-              <div className="mb-2 flex items-baseline justify-between text-xs">
-                <span className="text-muted">{Math.round(c.similarity * 100)}% match</span>
-                <span className="tabular"><span className="font-semibold">{c.exact_avg.toFixed(2)}</span><span className="text-muted"> · {c.exact_n}</span></span>
+    <>
+      <Legend>Comps that share champions with your board. Dashed champions are the ones you don’t have yet.</Legend>
+      <ul className="flex flex-col gap-2 p-2">
+        {res.suggested_comps.map((c, i) => {
+          const missing = c.units.filter(isMissing)
+          const few = c.exact_n < FEW_GAMES
+          const room = SLOTS - board.length
+          return (
+            <li key={i} className="rounded-xl border border-line/70 p-2.5 transition-colors hover:border-line hover:bg-surface/50 fade-in">
+              <div className="mb-2 flex items-baseline justify-between gap-2 text-xs">
+                <span className="text-muted">
+                  <span className="font-medium text-fg">{Math.round(c.similarity * 100)}% match</span>
+                  {' · '}{c.units.length - missing.length} of {c.units.length} on board
+                </span>
+                <span className={cn('tabular', few && 'opacity-60')} title={`${c.exact_n} games${few ? ' (few games)' : ''}`}>
+                  avg <span className="font-semibold">{c.exact_avg.toFixed(2)}</span>
+                  <span className="text-muted"> · {c.exact_n}</span>
+                </span>
               </div>
-              <div className="flex flex-wrap gap-1">
-                {c.units.map((u) => (
-                  <span key={u} className={cn(missing.has(u) && 'opacity-45')}>
-                    <UnitIcon refName={u} size={30} />
-                  </span>
-                ))}
+              <div className="flex flex-wrap gap-1.5">
+                {c.units.map((u) => {
+                  const miss = isMissing(u)
+                  return (
+                    <span key={u} className={cn('relative rounded-lg', miss && 'outline-2 outline-dashed outline-offset-1 outline-muted/60')}>
+                      <UnitIcon refName={u} size={30} className={cn(miss && 'opacity-70')} />
+                      {miss && (
+                        <span className="absolute -right-1 -top-1 grid h-3.5 w-3.5 place-items-center rounded-full bg-accent text-bg">
+                          <Plus size={9} strokeWidth={3} />
+                        </span>
+                      )}
+                    </span>
+                  )
+                })}
               </div>
-            </button>
-          </li>
-        )
-      })}
-    </ul>
+              <div className="mt-2.5 flex gap-1.5">
+                {missing.length > 0 && (
+                  <button
+                    onClick={() => onAddMany(missing)}
+                    disabled={full}
+                    title={missing.length > room ? `Only ${room} free spots` : undefined}
+                    className="inline-flex items-center gap-1 rounded-lg bg-accent px-2.5 py-1 text-xs font-medium text-bg transition-opacity hover:opacity-90 disabled:opacity-40"
+                  >
+                    <Plus size={13} /> Add {missing.length} missing
+                  </button>
+                )}
+                <button
+                  onClick={() => onLoad(c.units)}
+                  className="rounded-lg px-2.5 py-1 text-xs font-medium text-muted transition-colors hover:bg-surface-2 hover:text-fg"
+                >
+                  Use this comp
+                </button>
+              </div>
+            </li>
+          )
+        })}
+      </ul>
+    </>
   )
 }
+
+type ItemMode = 'exact' | 'super'
 
 function ItemsList({ res }: { res: Suggest }) {
   const roster = useRoster()
-  const [mode, setMode] = useState<'exact' | 'super'>('exact')
+  const [mode, setMode] = useState<ItemMode>(() => (res.exact_items.some((u) => u.items.length) ? 'exact' : 'super'))
   const data = (mode === 'exact' ? res.exact_items : res.super_items).filter((u) => u.items.length)
   return (
-    <div className="p-3">
-      <Segmented size="sm" value={mode} onChange={setMode} options={[{ value: 'exact', label: 'Exact' }, { value: 'super', label: 'Superset' }]} />
+    <div className="p-3 pt-0">
+      <Legend>Best items per champion, by change in average placement. Lower is better.</Legend>
+      <div className="px-1 pt-1">
+        <Segmented
+          size="sm"
+          value={mode}
+          onChange={setMode}
+          options={[
+            { value: 'exact', label: 'This exact board', title: 'Games with exactly these champions' },
+            { value: 'super', label: 'Any board with these', title: 'Games whose board includes these champions' },
+          ]}
+        />
+      </div>
       {!data.length ? (
-        <Empty title="No item data yet" hint="Item stats need more games for this board." />
+        <Empty title="No item data yet" hint={mode === 'exact' ? 'Try “Any board with these”: it draws on more games.' : 'Item stats need more games for this board.'} />
       ) : (
-        <div className="mt-3 flex flex-col gap-3">
+        <div className="mt-3 flex flex-col gap-3 px-1">
           {data.map((u) => (
             <div key={u.unit} className="fade-in">
               <div className="mb-1.5 flex items-center gap-2">
@@ -607,12 +743,19 @@ function ItemsList({ res }: { res: Suggest }) {
                 <span className="text-xs font-medium">{roster.unit(u.unit)?.name ?? u.unit}</span>
               </div>
               <div className="flex gap-1.5 overflow-x-auto pb-1 scroll-thin">
-                {u.items.slice(0, 8).map((it) => (
-                  <div key={it.item} title={`${roster.item(it.item)?.name ?? prettyId(it.item)} · avg ${it.avg.toFixed(2)} · ${it.n} games`} className="flex w-14 shrink-0 flex-col items-center gap-1 rounded-lg p-1 hover:bg-surface">
-                    <ItemIcon refName={it.item} size={30} />
-                    <span className={cn('text-[11px] font-medium tabular', deltaClass(it.delta))}>{fmtDelta(it.delta)}</span>
-                  </div>
-                ))}
+                {u.items.slice().sort((a, b) => a.delta - b.delta).slice(0, 8).map((it) => {
+                  const few = it.n < FEW_GAMES
+                  return (
+                    <div
+                      key={it.item}
+                      title={`${roster.item(it.item)?.name ?? prettyId(it.item)} · avg ${it.avg.toFixed(2)} · ${it.n} games${few ? ' (few)' : ''}`}
+                      className={cn('flex w-14 shrink-0 flex-col items-center gap-1 rounded-lg p-1 hover:bg-surface', few && 'opacity-60')}
+                    >
+                      <ItemIcon refName={it.item} size={30} />
+                      <span className={cn('text-[11px] font-medium tabular', deltaClass(it.delta))}>{fmtDelta(it.delta)}</span>
+                    </div>
+                  )
+                })}
               </div>
             </div>
           ))}
