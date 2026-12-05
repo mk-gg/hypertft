@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState, type DragEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type SetStateAction } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { Eraser, Search, X } from 'lucide-react'
+import { Eraser, Search, Undo2, X } from 'lucide-react'
 import { postSuggest } from '@/lib/api'
 import type { SetUnit, Suggest } from '@/lib/types'
 import { usePatch } from '@/lib/patch'
@@ -9,6 +9,7 @@ import { cn, deltaClass, fmtDelta } from '@/lib/utils'
 import { ItemIcon, prettyId, Tile, UnitIcon } from '@/components/Icon'
 import { PatchSelect } from '@/components/PatchSelect'
 import { Card, Empty, Segmented, Skeleton } from '@/components/ui'
+import { TraitStrip } from '@/components/TraitStrip'
 
 const ROWS = 4
 const COLS = 7
@@ -20,14 +21,14 @@ export function Builder() {
   const roster = useRoster()
   const { patches, patch, setPatch } = usePatch()
   const [params] = useSearchParams()
-  const [board, setBoard] = useState<Board>(() => Array(SLOTS).fill(null))
+  const { board, setBoard, reset, undo, canUndo } = useBoardHistory()
   const [seeded, setSeeded] = useState(false)
 
   // Seed from ?units=key,key once the roster is known.
   useEffect(() => {
     if (seeded || !roster.data) return
     const keys = (params.get('units') ?? '').split(',').map((k) => roster.unit(k)?.key).filter(Boolean) as string[]
-    if (keys.length) setBoard(spread(keys))
+    if (keys.length) reset(spread(keys))
     setSeeded(true)
   }, [roster, params, seeded])
 
@@ -75,13 +76,58 @@ export function Builder() {
 
       <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_380px]">
         <div className="flex min-w-0 flex-col gap-5">
-          <BoardView board={board} onRemove={remove} onMove={move} onDropUnit={place} onClear={() => setBoard(Array(SLOTS).fill(null))} />
-          <Picker active={keys} onPick={(u) => (keys.includes(u.key) ? setBoard((b) => b.map((k) => (k === u.key ? null : k))) : place(u.key))} />
+          <BoardView
+            board={board}
+            onRemove={remove}
+            onMove={move}
+            onDropUnit={place}
+            onClear={() => setBoard(Array(SLOTS).fill(null))}
+            onUndo={undo}
+            canUndo={canUndo}
+          />
+          <Picker active={keys} full={keys.length >= SLOTS} onPick={(u) => (keys.includes(u.key) ? setBoard((b) => b.map((k) => (k === u.key ? null : k))) : place(u.key))} />
         </div>
         <Panels units={keys} patch={patch} onAdd={(r) => { const k = roster.unit(r)?.key; if (k) place(k) }} onSwap={swapIn} onLoad={loadComp} />
       </div>
     </main>
   )
+}
+
+/** Board state with an undo stack, so removals, clears and loads are safe to try. */
+function useBoardHistory() {
+  const [board, setRaw] = useState<Board>(() => Array(SLOTS).fill(null))
+  const past = useRef<Board[]>([])
+  const [depth, setDepth] = useState(0)
+
+  const setBoard = useCallback((next: SetStateAction<Board>) => {
+    setRaw((prev) => {
+      const value = typeof next === 'function' ? next(prev) : next
+      if (value === prev || value.every((k, i) => k === prev[i])) return prev
+      past.current = [...past.current.slice(-49), prev]
+      setDepth(past.current.length)
+      return value
+    })
+  }, [])
+  const undo = useCallback(() => {
+    const prev = past.current.pop()
+    setDepth(past.current.length)
+    if (prev) setRaw(prev)
+  }, [])
+  const reset = useCallback((b: Board) => { past.current = []; setDepth(0); setRaw(b) }, [])
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const typing = (e.target as HTMLElement)?.closest('input, textarea, select')
+      if (!typing && (e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z') {
+        e.preventDefault()
+        undo()
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [undo])
+
+  return { board, setBoard, reset, undo, canUndo: depth > 0 }
 }
 
 function spread(keys: string[]): Board {
@@ -96,12 +142,14 @@ function spread(keys: string[]): Board {
 
 /* ── Board ────────────────────────────────────────────────────────────── */
 
-function BoardView({ board, onRemove, onMove, onDropUnit, onClear }: {
+function BoardView({ board, onRemove, onMove, onDropUnit, onClear, onUndo, canUndo }: {
   board: Board
   onRemove: (i: number) => void
   onMove: (from: number, to: number) => void
   onDropUnit: (key: string, at: number) => void
   onClear: () => void
+  onUndo: () => void
+  canUndo: boolean
 }) {
   const roster = useRoster()
   const [over, setOver] = useState<number | null>(null)
@@ -120,6 +168,15 @@ function BoardView({ board, onRemove, onMove, onDropUnit, onClear }: {
     <Card className="p-4 sm:p-5">
       <div className="mb-3 flex items-center justify-between">
         <h2 className="text-sm font-medium">Board <span className="ml-1 text-muted tabular">{count}</span></h2>
+        <div className="flex items-center gap-1">
+        <button
+          onClick={onUndo}
+          disabled={!canUndo}
+          title="Undo (Ctrl+Z)"
+          className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs text-muted transition-colors hover:bg-surface hover:text-fg disabled:pointer-events-none disabled:opacity-40"
+        >
+          <Undo2 size={13} /> Undo
+        </button>
         <button
           onClick={onClear}
           disabled={!count}
@@ -127,6 +184,7 @@ function BoardView({ board, onRemove, onMove, onDropUnit, onClear }: {
         >
           <Eraser size={13} /> Clear
         </button>
+        </div>
       </div>
       <div className="mx-auto w-full max-w-[560px]">
         {Array.from({ length: ROWS }).map((_, r) => (
@@ -155,12 +213,16 @@ function BoardView({ board, onRemove, onMove, onDropUnit, onClear }: {
                       draggable
                       onDragStart={(e) => e.dataTransfer.setData('hex', String(i))}
                       onClick={() => onRemove(i)}
-                      title={`${u?.name ?? key} — click to remove`}
-                      className="absolute inset-0 grid place-items-center transition-transform duration-150 hover:scale-[1.04] active:scale-95 fade-in"
+                      title={`${u?.name ?? key} — click to remove, drag to move`}
+                      aria-label={`Remove ${u?.name ?? key}`}
+                      className="group/hex absolute inset-0 grid place-items-center transition-transform duration-150 hover:scale-[1.04] active:scale-95 fade-in"
                       style={{ clipPath: HEX, background: u ? roster.colorFor(u.cost) : 'var(--line)' }}
                     >
                       <span className="absolute inset-[3px] grid place-items-center overflow-hidden bg-surface" style={{ clipPath: HEX }}>
                         <HexFace unit={u} name={u?.name ?? key} />
+                        <span className="absolute inset-0 grid place-items-center bg-black/45 text-white opacity-0 transition-opacity duration-150 group-hover/hex:opacity-100">
+                          <X size={18} strokeWidth={2.5} />
+                        </span>
                       </span>
                     </button>
                   )}
@@ -170,7 +232,12 @@ function BoardView({ board, onRemove, onMove, onDropUnit, onClear }: {
           </div>
         ))}
       </div>
-      {!count && <p className="mt-3 text-center text-xs text-muted">Click or drag champions from below onto the board.</p>}
+      {!count ? (
+        <p className="mt-3 text-center text-xs text-muted">Tap or drag champions from below onto the board.</p>
+      ) : count === SLOTS ? (
+        <p className="mt-3 text-center text-xs text-muted">The board is full. Remove a champion to add another.</p>
+      ) : null}
+      <TraitStrip keys={board.filter(Boolean) as string[]} />
     </Card>
   )
 }
@@ -188,7 +255,7 @@ function HexFace({ unit, name }: { unit?: SetUnit; name: string }) {
 
 /* ── Champion picker ──────────────────────────────────────────────────── */
 
-function Picker({ active, onPick }: { active: string[]; onPick: (u: SetUnit) => void }) {
+function Picker({ active, full, onPick }: { active: string[]; full: boolean; onPick: (u: SetUnit) => void }) {
   const roster = useRoster()
   const [q, setQ] = useState('')
   const [cost, setCost] = useState<number | 'all'>('all')
@@ -254,7 +321,8 @@ function Picker({ active, onPick }: { active: string[]; onPick: (u: SetUnit) => 
                 onDragStart={(e) => e.dataTransfer.setData('unit', u.key)}
                 onClick={() => onPick(u)}
                 aria-pressed={on}
-                className={cn('group flex flex-col items-center gap-1 rounded-xl p-1 transition-all duration-150 hover:bg-surface active:scale-95', on && 'bg-accent-soft')}
+                disabled={full && !on}
+                className={cn('group flex flex-col disabled:opacity-40 disabled:pointer-events-none items-center gap-1 rounded-xl p-1 transition-all duration-150 hover:bg-surface active:scale-95', on && 'bg-accent-soft')}
               >
                 <UnitIcon unit={u} size={48} className="transition-transform group-hover:-translate-y-0.5" />
                 <span className="w-full truncate text-center text-[11px] leading-tight text-muted group-hover:text-fg">{u.name}</span>

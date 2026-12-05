@@ -1,5 +1,6 @@
 export type SetUnit = { key: string; id: string; name: string; cost: number; traits: string[]; icon: string }
-export type SetTrait = { id: string; name: string; icon: string }
+/** `breakpoints` is not sent by the API yet; the trait strip uses it when present. */
+export type SetTrait = { id: string; name: string; icon: string; breakpoints?: number[] }
 export type SetItem = { id: string; name: string; icon: string }
 
 export type SetData = {
