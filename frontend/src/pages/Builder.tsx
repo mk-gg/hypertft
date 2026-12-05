@@ -3,16 +3,17 @@ import { createPortal } from 'react-dom'
 import { useSearchParams } from 'react-router-dom'
 import { ChevronUp, Eraser, Search, Undo2, X } from 'lucide-react'
 import { postSuggest } from '@/lib/api'
-import type { SetUnit, Suggest } from '@/lib/types'
+import type { ItemStat, SetUnit, Suggest } from '@/lib/types'
 import { usePatch } from '@/lib/patch'
 import { useRoster } from '@/lib/roster'
-import { cn, deltaClass, fmtDelta } from '@/lib/utils'
+import { cn, deltaClass, fmtDelta, norm } from '@/lib/utils'
 import { ItemIcon, prettyId, Tile, UnitIcon } from '@/components/Icon'
 import { PatchSelect } from '@/components/PatchSelect'
 import { Card, Empty, Segmented, Skeleton } from '@/components/ui'
 import { TraitStrip } from '@/components/TraitStrip'
 import { usePointerDrag, type DragPayload, type DragState } from '@/lib/usePointerDrag'
 import { useMedia } from '@/lib/useMedia'
+import { useUnitCard } from '@/components/UnitCard'
 
 type DragApi = {
   begin: (e: ReactPointerEvent, payload: DragPayload, key: string) => void
@@ -87,7 +88,9 @@ export function Builder() {
       return next
     })
   }
-  const { drag, begin, wasDrag } = usePointerDrag(onDrop)
+  const card = useUnitCard()
+  const { drag, begin, wasDrag } = usePointerDrag(onDrop, { onHold: (key, el) => card.openTouch(key, el), onHoldDrag: card.close })
+  useEffect(() => { if (drag) card.close() }, [drag, card])
   const dragApi: DragApi = { begin, wasDrag, over: drag?.over ?? null, dragging: drag?.payload ?? null }
   const desktop = useMedia('(min-width: 1024px)')
 
@@ -189,6 +192,7 @@ function BoardView({ board, onRemove, onClear, onUndo, canUndo, drag }: {
   drag: DragApi
 }) {
   const roster = useRoster()
+  const card = useUnitCard()
   const over = drag.over
   const count = board.filter(Boolean).length
 
@@ -233,9 +237,10 @@ function BoardView({ board, onRemove, onClear, onUndo, canUndo, drag }: {
                   {key && (
                     <button
                       onPointerDown={(e) => drag.begin(e, { kind: 'hex', from: i }, key)}
+                      onPointerEnter={(e) => { if (e.pointerType === 'mouse' && !drag.dragging) card.hoverStart(key, e.currentTarget) }}
+                      onPointerLeave={(e) => { if (e.pointerType === 'mouse') card.hoverEnd() }}
                       onClick={() => { if (!drag.wasDrag()) onRemove(i) }}
                       onContextMenu={(e) => e.preventDefault()}
-                      title={`${u?.name ?? key} — tap to remove, drag to move`}
                       aria-label={`Remove ${u?.name ?? key}`}
                       className={cn(
                         'no-callout group/hex absolute inset-0 grid place-items-center transition-[transform,opacity] duration-150 hover:scale-[1.04] active:scale-95 fade-in',
@@ -278,7 +283,7 @@ function HexFace({ unit, name }: { unit?: SetUnit; name: string }) {
   const roster = useRoster()
   return (
     <span className="flex h-full w-full items-center justify-center [&>span]:!h-full [&>span]:!w-full [&>span]:!rounded-none [&>span]:!shadow-none">
-      <Tile name={name} icon={unit?.icon ?? ''} color={unit ? roster.colorFor(unit.cost) : undefined} size={64} />
+      <Tile name={name} title={undefined} icon={unit?.icon ?? ''} color={unit ? roster.colorFor(unit.cost) : undefined} size={64} />
     </span>
   )
 }
@@ -354,7 +359,7 @@ function Picker({ active, full, onPick, drag }: { active: string[]; full: boolea
                 disabled={full && !on}
                 className={cn('no-callout group flex flex-col disabled:opacity-40 disabled:pointer-events-none items-center gap-1 rounded-xl p-1 transition-all duration-150 hover:bg-surface active:scale-95', on && 'bg-accent-soft')}
               >
-                <UnitIcon unit={u} size={48} className="transition-transform group-hover:-translate-y-0.5" />
+                <UnitIcon unit={u} size={48} hold={false} className="transition-transform group-hover:-translate-y-0.5" />
                 <span className="w-full truncate text-center text-[11px] leading-tight text-muted group-hover:text-fg">{u.name}</span>
               </button>
             )
@@ -379,6 +384,7 @@ function Panels({ desktop, units, patch, onAdd, onSwap, onLoad: load }: {
 }) {
   const [tab, setTab] = useState<Tab>('comps')
   const [open, setOpen] = useState(false) // mobile sheet
+  const card = useUnitCard()
   const onLoad = (refs: string[]) => { load(refs); if (!desktop) setOpen(false) }
   const [res, setRes] = useState<Suggest | null>(null)
   const [loading, setLoading] = useState(false)
@@ -397,6 +403,17 @@ function Panels({ desktop, units, patch, onAdd, onSwap, onLoad: load }: {
     return () => clearTimeout(t)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sig, patch])
+
+  // Let unit cards show "best items on this board" for units we have stats for.
+  useEffect(() => {
+    if (!res) { card.setItemStats(null); return }
+    const m = new Map<string, ItemStat[]>()
+    for (const list of [res.exact_items, res.super_items]) {
+      for (const u of list) if (u.items.length && !m.has(norm(u.unit))) m.set(norm(u.unit), u.items)
+    }
+    card.setItemStats(m)
+  }, [res, card])
+  useEffect(() => () => card.setItemStats(null), [card])
 
   useEffect(() => {
     if (desktop || !open) return

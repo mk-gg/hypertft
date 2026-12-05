@@ -1,4 +1,19 @@
-export type SetUnit = { key: string; id: string; name: string; cost: number; traits: string[]; icon: string }
+/**
+ * Optional fields are not sent by the API yet; the unit card shows each one
+ * as soon as `/meta/set` includes it.
+ */
+export type SetUnit = {
+  key: string
+  id: string
+  name: string
+  cost: number
+  traits: string[]
+  icon: string
+  splash?: string
+  role?: string
+  ability?: { name: string; desc: string; icon?: string; mana?: number; initial_mana?: number }
+  unlock?: string
+}
 /** `breakpoints` is not sent by the API yet; the trait strip uses it when present. */
 export type SetTrait = { id: string; name: string; icon: string; breakpoints?: number[] }
 export type SetItem = { id: string; name: string; icon: string }

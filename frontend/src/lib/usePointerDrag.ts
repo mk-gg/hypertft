@@ -20,12 +20,20 @@ function hexAt(x: number, y: number): number | null {
  * starts after a short long-press, so a normal swipe still scrolls the page
  * and a tap is still a tap. Drop targets are elements with `data-hex`.
  */
-export function usePointerDrag(onDrop: (payload: DragPayload, hex: number | null) => void) {
+type HoldHandlers = {
+  /** Touch press-and-hold without moving (e.g. open a detail card). */
+  onHold?: (key: string, el: Element) => void
+  /** The hold turned into a drag. */
+  onHoldDrag?: () => void
+}
+
+export function usePointerDrag(onDrop: (payload: DragPayload, hex: number | null) => void, hold: HoldHandlers = {}) {
   const [drag, setDrag] = useState<DragState | null>(null)
   const suppress = useRef(false)
   const dropRef = useRef(onDrop)
+  const holdRef = useRef(hold)
   const cleanupRef = useRef<(() => void) | null>(null)
-  useEffect(() => { dropRef.current = onDrop })
+  useEffect(() => { dropRef.current = onDrop; holdRef.current = hold })
   useEffect(() => () => cleanupRef.current?.(), [])
 
   const begin = useCallback((e: ReactPointerEvent, payload: DragPayload, key: string) => {
@@ -35,14 +43,23 @@ export function usePointerDrag(onDrop: (payload: DragPayload, hex: number | null
     const sx = e.clientX
     const sy = e.clientY
     const touch = e.pointerType !== 'mouse'
+    const el = e.currentTarget as Element
     let active = false
+    let held = false
 
     const activate = (x: number, y: number) => {
       active = true
-      navigator.vibrate?.(8)
       setDrag({ payload, key, x, y, over: hexAt(x, y) })
     }
-    const timer = touch ? window.setTimeout(() => activate(sx, sy), LONG_PRESS_MS) : undefined
+    // Touch: holding still opens details; moving after the hold starts a drag.
+    const timer = touch
+      ? window.setTimeout(() => {
+          held = true
+          navigator.vibrate?.(8)
+          if (holdRef.current.onHold) holdRef.current.onHold(key, el)
+          else activate(sx, sy)
+        }, LONG_PRESS_MS)
+      : undefined
 
     // Once a touch drag is live, stop the page from scrolling under it.
     const blockScroll = (ev: TouchEvent) => { if (active) ev.preventDefault() }
@@ -50,7 +67,10 @@ export function usePointerDrag(onDrop: (payload: DragPayload, hex: number | null
       if (ev.pointerId !== id) return
       if (!active) {
         const dist = Math.hypot(ev.clientX - sx, ev.clientY - sy)
-        if (touch) { if (dist > TOUCH_SLOP) cleanup() } // it's a scroll
+        if (touch) {
+          if (!held) { if (dist > TOUCH_SLOP) cleanup() } // it's a scroll
+          else if (dist > TOUCH_SLOP) { holdRef.current.onHoldDrag?.(); activate(ev.clientX, ev.clientY) }
+        }
         else if (dist > MOUSE_SLOP) activate(ev.clientX, ev.clientY)
         return
       }
@@ -65,6 +85,9 @@ export function usePointerDrag(onDrop: (payload: DragPayload, hex: number | null
         suppress.current = true
         window.setTimeout(() => (suppress.current = false), 80)
         dropRef.current(payload, hexAt(ev.clientX, ev.clientY))
+      } else if (held) {
+        suppress.current = true
+        window.setTimeout(() => (suppress.current = false), 400)
       }
       cleanup()
     }
