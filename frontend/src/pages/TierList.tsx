@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Link } from 'react-router-dom'
-import { ArrowRight, Search, X } from 'lucide-react'
+import { Link, useSearchParams } from 'react-router-dom'
+import { ArrowRight } from 'lucide-react'
 import { getTopComps } from '@/lib/api'
 import type { TopComp } from '@/lib/types'
 import { usePatch } from '@/lib/patch'
@@ -8,6 +8,7 @@ import { useRoster } from '@/lib/roster'
 import { useMedia } from '@/lib/useMedia'
 import { avgToTier, cn, tierVar, type Tier } from '@/lib/utils'
 import { UnitIcon } from '@/components/Icon'
+import { ChampionFilter } from '@/components/ChampionFilter'
 import { PatchSelect } from '@/components/PatchSelect'
 import { Card, Empty, Segmented, Skeleton } from '@/components/ui'
 
@@ -26,7 +27,7 @@ export function TierList() {
   const [comps, setComps] = useState<TopComp[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [minN, setMinN] = useState(3)
-  const [q, setQ] = useState('')
+  const [params, setParams] = useSearchParams()
 
   useEffect(() => {
     if (!patch) return
@@ -38,14 +39,29 @@ export function TierList() {
   }, [patch, minN])
 
   const nameOf = (u: string) => roster.unit(u)?.name ?? u
-  const needle = q.trim().toLowerCase()
-  const matches = (u: string) => !!needle && nameOf(u).toLowerCase().includes(needle)
+  const keyOf = (u: string) => roster.unit(u)?.key ?? u
+  // Chosen champions live in ?units= so a filtered list can be shared.
+  const picked = useMemo(
+    () => (params.get('units') ?? '').split(',').map((k) => roster.unit(k)?.key ?? '').filter(Boolean),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [params, roster],
+  )
+  const setPicked = (keys: string[]) => {
+    const next = new URLSearchParams(window.location.search)
+    if (keys.length) next.set('units', keys.join(','))
+    else next.delete('units')
+    setParams(next, { replace: true })
+  }
+  const matches = (u: string) => picked.includes(keyOf(u))
 
   const grouped = useMemo(() => {
-    const list = (comps ?? []).filter((c) => !needle || c.units.some((u) => nameOf(u).toLowerCase().includes(needle)))
+    const list = (comps ?? []).filter((c) => {
+      const keys = new Set(c.units.map(keyOf))
+      return picked.every((k) => keys.has(k))
+    })
     return TIERS.map((t) => ({ ...t, comps: list.filter((c) => avgToTier(c.exact_avg) === t.tier) })).filter((g) => g.comps.length)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [comps, needle, roster])
+  }, [comps, picked, roster])
   const shown = grouped.reduce((n, g) => n + g.comps.length, 0)
 
   const builderLink = (c: TopComp) =>
@@ -62,20 +78,7 @@ export function TierList() {
       </div>
 
       <div className="mb-4 flex flex-wrap items-center gap-2">
-        <label className="relative min-w-[200px] flex-1">
-          <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted" />
-          <input
-            value={q}
-            onChange={(e) => setQ(e.target.value)}
-            placeholder="Find comps with a champion"
-            className="w-full rounded-xl bg-surface py-2 pl-9 pr-8 text-sm placeholder:text-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
-          />
-          {q && (
-            <button onClick={() => setQ('')} aria-label="Clear search" className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-muted hover:text-fg">
-              <X size={14} />
-            </button>
-          )}
-        </label>
+        <ChampionFilter value={picked} onChange={setPicked} placeholder="Find comps with champions" />
         <Segmented
           size="sm"
           value={minN}
@@ -92,7 +95,7 @@ export function TierList() {
       ) : !comps.length ? (
         <Card><Empty title="Not enough games yet" hint="Comps appear once they have enough ranked games. Try a lower games filter or check back later." /></Card>
       ) : !shown ? (
-        <Card><Empty title={`No comps with “${q}”`} hint="Try another champion, or a lower games filter." /></Card>
+        <Card><Empty title={`No comps with ${picked.map(nameOf).join(' + ')}`} hint="Remove a champion, or try a lower games filter." /></Card>
       ) : (
         <div className="flex flex-col gap-4">
           {grouped.map((g) => (
