@@ -1,46 +1,20 @@
-# Astro Starter Kit: Basics
+# HyperTFT frontend
+
+Vite + React + TypeScript + Tailwind v4. Calm, content-first UI with light/dark themes.
 
 ```sh
-npm create astro@latest -- --template basics
+npm install
+npm run dev      # http://localhost:4321
+npm run build
 ```
 
-> 🧑‍🚀 **Seasoned astronaut?** Delete this file. Have fun!
+Set `VITE_TFT_API_URL` (in `.env`) to the API base URL; it defaults to `http://localhost:8000`.
 
-## 🚀 Project Structure
+## Set-agnostic by design
 
-Inside of your Astro project, you'll see the following folders and files:
-
-```text
-/
-├── public/
-│   └── favicon.svg
-├── src
-│   ├── assets
-│   │   └── astro.svg
-│   ├── components
-│   │   └── Welcome.astro
-│   ├── layouts
-│   │   └── Layout.astro
-│   └── pages
-│       └── index.astro
-└── package.json
-```
-
-To learn more about the folder structure of an Astro project, refer to [our guide on project structure](https://docs.astro.build/en/basics/project-structure/).
-
-## 🧞 Commands
-
-All commands are run from the root of the project, from a terminal:
-
-| Command                   | Action                                           |
-| :------------------------ | :----------------------------------------------- |
-| `npm install`             | Installs dependencies                            |
-| `npm run dev`             | Starts local dev server at `localhost:4321`      |
-| `npm run build`           | Build your production site to `./dist/`          |
-| `npm run preview`         | Preview your build locally, before deploying     |
-| `npm run astro ...`       | Run CLI commands like `astro add`, `astro check` |
-| `npm run astro -- --help` | Get help using the Astro CLI                     |
-
-## 👀 Want to learn more?
-
-Feel free to check [our documentation](https://docs.astro.build) or jump into our [Discord server](https://astro.build/chat).
+- The roster comes from `GET /meta/set`; the cost filter and cost colours are built from its
+  `costs` array (`src/lib/costs.ts` scales to any number of tiers).
+- `/comp/suggest` gets unit `key`s. Names coming back from the API are resolved against the
+  roster by key, id or display name (`src/lib/roster.tsx`).
+- Empty or broken icons fall back to initials on a cost-tinted tile (`src/components/Icon.tsx`).
+- A subtle notice shows while `/meta/set` reports `complete: false`.
