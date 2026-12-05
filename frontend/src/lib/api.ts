@@ -1,6 +1,6 @@
 import type { Patches, SetData, Suggest, TopComps } from './types'
 
-const BASE = (import.meta.env.VITE_TFT_API_URL as string | undefined) ?? 'http://localhost:8000'
+import { API as BASE } from './utils'
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) { super(message) }

@@ -1,9 +1,16 @@
 export { clsx as cn } from 'clsx'
 
-export function iconUrl(path: string): string | null {
+export const API = (import.meta.env.VITE_TFT_API_URL as string | undefined) ?? 'http://localhost:8000'
+
+/**
+ * WebP icon from the API's /img proxy, which converts and resizes CDragon
+ * PNGs. `size` is the CSS size; we ask for 2x for sharp high-DPI screens.
+ */
+export function iconUrl(path: string, size = 64): string | null {
   if (!path) return null
   if (/^https?:/.test(path)) return path
-  return `https://raw.communitydragon.org/latest/game/${path.toLowerCase().replace(/\.tex$/, '.png')}`
+  const w = Math.round(size * Math.min(2, Math.max(1, window.devicePixelRatio || 1)))
+  return `${API}/img?path=${encodeURIComponent(path)}&w=${w}`
 }
 
 export function initials(name: string): string {

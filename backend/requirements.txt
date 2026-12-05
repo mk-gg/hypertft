@@ -14,3 +14,6 @@ psycopg[binary,pool]==3.2.9
 
 # Redis — cache-aside layer for read-heavy API queries
 redis==5.0.8
+
+# Pillow — converts CDragon icons to WebP for GET /img
+Pillow==12.3.0

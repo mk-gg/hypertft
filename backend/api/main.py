@@ -16,7 +16,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from api.config import APIConfig
 from api.dependencies import get_cache, get_pool
-from api.routers import comp, meta
+from api.routers import comp, img, meta
 from shared.db import init_schema
 
 logging.basicConfig(
@@ -47,6 +47,7 @@ app.add_middleware(
 # Routers
 app.include_router(meta.router)
 app.include_router(comp.router)
+app.include_router(img.router)
 
 
 @app.on_event("startup")

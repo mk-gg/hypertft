@@ -18,7 +18,7 @@ type TileProps = {
  */
 export function Tile({ name, icon, color, size = 40, className, round }: TileProps) {
   const [broken, setBroken] = useState(false)
-  const src = broken ? null : iconUrl(icon)
+  const src = broken ? null : iconUrl(icon, size)
   const ring = color ?? 'var(--line)'
   return (
     <span
