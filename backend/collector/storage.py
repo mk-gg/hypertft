@@ -149,12 +149,20 @@ class CollectorStorage:
         split across four rows.
         """
         dump = patch_data.model_dump(by_alias=True)
+        units = list(dump.get("units", []))
+        extras = list(dump.get("extra_units", []))
+        # Re-apply units the aggregator has already seen on real boards, so a
+        # collector refresh doesn't drop them from the roster again.
+        seen_ids = set((self.read_meta("board_units") or {}).get("ids", []))
+        units += [u for u in extras if u.get("id") in seen_ids]
+        extras = [u for u in extras if u.get("id") not in seen_ids]
         self.upsert_meta(
             "patch_data",
             {
                 "set_number": dump.get("set", 0),
                 "patch":      dump.get("patch", "unknown"),
-                "units":      dump.get("units", []),
+                "units":      units,
+                "extra_units": extras,
                 "traits":     dump.get("traits", []),
                 "items":      dump.get("items", []),
             },

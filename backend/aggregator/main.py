@@ -76,7 +76,7 @@ def build_name_map(patch_data: dict | None) -> dict[str, str]:
     # Several ids can share one key (Set 18 Lux: 'Lux', 'Lux (Solar)', …).
     # Keep the shortest name, i.e. the base form.
     names: dict[str, str] = {}
-    for u in patch_data.get("units", []):
+    for u in patch_data.get("units", []) + patch_data.get("extra_units", []):
         if not (u.get("id") and u.get("name")):
             continue
         key = norm_unit(u["id"])
@@ -116,36 +116,58 @@ def _warn_unknown_items(participants: list[dict], patch_data: dict | None) -> No
         )
 
 
-def _warn_unknown_units(participants: list[dict], patch_data: dict | None) -> None:
-    """Log unit ids that appear on boards but are missing from the roster.
+# A traitless unit must show up on this many boards before it is promoted
+# into the roster — keeps one-off glitch boards from adding props.
+MIN_BOARDS_TO_PROMOTE = 3
 
-    Set mechanics can put non-draftable units on a player's board (e.g. Set 17
-    spawns Bia & Bayin, Apex Primordian, the Cosmic Elder Dragon). If the
-    roster filter dropped one, this surfaces it — with usage counts — so it can
-    be added to the playable-specials allow-list instead of showing as a broken
-    icon in comps.
+
+def _reconcile_board_units(
+    storage: AggregatorStorage, participants: list[dict], patch_data: dict | None
+) -> None:
+    """Promote traitless units that real boards use into the roster.
+
+    The collector keeps only units with traits in ``units`` and parks the rest
+    (summons, props) in ``extra_units``. Some set mechanics put those on boards
+    (e.g. Set 17's Bia & Bayin). Seeing them in actual ranked matches is proof
+    they belong in the roster, so they are moved over automatically — no
+    per-set allow-list. Ids are remembered under ``board_units`` so the next
+    collector refresh keeps them.
+
+    Anything on boards that CDragon doesn't know at all is only logged.
     """
-    from aggregator.compute import norm_unit
-
-    roster = {
-        norm_unit(u.get("id") or "")
-        for u in (patch_data or {}).get("units", [])
-    }
-    if not roster:
+    if not patch_data:
         return
-
     from collections import Counter
+
     seen: Counter[str] = Counter()
     for p in participants:
-        for unit in p.get("units", []):  # already normalised by extract_participants
+        for unit in p.get("units", []):  # already normalised
             seen[unit] += 1
 
-    unknown = {u: n for u, n in seen.items() if u not in roster}
+    roster = {norm_unit(u.get("id") or "") for u in patch_data.get("units", [])}
+    extras = patch_data.get("extra_units", [])
+    promote = [
+        u for u in extras
+        if seen.get(norm_unit(u.get("id") or ""), 0) >= MIN_BOARDS_TO_PROMOTE
+        and norm_unit(u.get("id") or "") not in roster
+    ]
+    if promote:
+        ids = {u["id"] for u in promote}
+        patch_data["units"] = patch_data.get("units", []) + promote
+        patch_data["extra_units"] = [u for u in extras if u.get("id") not in ids]
+        known = set((storage.read_meta("board_units") or {}).get("ids", []))
+        storage.write_meta("board_units", {"ids": sorted(known | ids)})
+        storage.write_meta("patch_data", patch_data)
+        logger.info("Promoted %d board unit(s) into the roster: %s",
+                    len(promote), ", ".join(u.get("name", "") for u in promote))
+        roster |= {norm_unit(u["id"]) for u in promote}
+
+    known_keys = roster | {norm_unit(u.get("id") or "") for u in extras}
+    unknown = {u: n for u, n in seen.items() if u not in known_keys}
     if unknown:
         top = sorted(unknown.items(), key=lambda kv: kv[1], reverse=True)
         logger.warning(
-            "%d unit id(s) on boards missing from roster — add obtainable ones "
-            "to the playable-specials list (top by usage): %s",
+            "%d unit id(s) on boards unknown to CDragon (top by usage): %s",
             len(unknown),
             ", ".join(f"{u} ({n})" for u, n in top[:15]),
         )
@@ -210,7 +232,7 @@ def _run_deep_pass(
         # Surface items/units present in matches but missing from the
         # roster, so a missing icon shows up as a warning, not a silent gap.
         _warn_unknown_items(participants, patch_data)
-        _warn_unknown_units(participants, patch_data)
+        _reconcile_board_units(storage, participants, patch_data)
 
         comps = aggregate_comps(
             participants=participants,
@@ -255,7 +277,8 @@ def main(deep: bool = False, full: bool = False) -> None:
         patch_data = storage.read_patch_data()
         # Teach norm_unit the roster's apiName -> key mapping before any slim
         # row is normalised (new-engine ids like 'DA_18_Akali_AD').
-        n_keys = register_units((patch_data or {}).get("units", []))
+        all_units = (patch_data or {}).get("units", []) + (patch_data or {}).get("extra_units", [])
+        n_keys = register_units(all_units)
         logger.info("Registered %d unit id mapping(s) from the roster.", n_keys)
         name_map   = build_name_map(patch_data)
 
@@ -328,7 +351,7 @@ def main(deep: bool = False, full: bool = False) -> None:
                 return
 
             _warn_unknown_items(in_window, patch_data)
-            _warn_unknown_units(in_window, patch_data)
+            _reconcile_board_units(storage, in_window, patch_data)
 
             # The running-sum fold is not idempotent, so the watermark that
             # marks these rows as consumed commits in the same transaction.

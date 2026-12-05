@@ -52,6 +52,9 @@ class PatchData(BaseModel):
     set_number: int = Field(alias="set")
     patch: str
     units: list[UnitModel] = Field(default_factory=list)
+    # Traitless set entries (summons, props). Not shown in the roster unless
+    # the aggregator sees them on real boards; used for name/icon lookup.
+    extra_units: list[UnitModel] = Field(default_factory=list)
     traits: list[TraitModel] = Field(default_factory=list)
     items: list[ItemModel] = Field(default_factory=list)
 

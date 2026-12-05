@@ -81,7 +81,7 @@ class CDragonClient:
             raw.get("gameVariants", [{}])[0].get("patchLine", "unknown")
         )
 
-        units  = self._parse_units(current_set.get("champions", []))
+        units, extra_units = self._parse_units(current_set.get("champions", []))
         traits = self._parse_traits(current_set.get("traits", []))
         items  = self._parse_items(raw.get("items", []))
 
@@ -95,6 +95,7 @@ class CDragonClient:
                 "set":    int(latest_key),
                 "patch":  patch,
                 "units":  [u.model_dump() for u in units],
+                "extra_units": [u.model_dump() for u in extra_units],
                 "traits": [t.model_dump() for t in traits],
                 "items":  [i.model_dump() for i in items],
             }
@@ -102,88 +103,46 @@ class CDragonClient:
 
     @staticmethod
     def _is_playable_unit(api_name: str, champion: dict) -> bool:
-        """Filter out non-playable units CDragon includes in the champions list.
+        """Return True if a CDragon champion entry is a draftable unit.
 
-        Known non-playable apiName patterns:
-          TFTx_Enemy_   → PvE encounter bosses (Apex Primordian, etc.)
-          TFTx_NPC_     → non-player characters
-          TFTx_Summon_  → summoned units (Tibbers, Voidspawn, etc.)
-          TFTx_Monster_ → PvE monsters
-          TFTx_Item_    → item-granted units
-          TFTx_Minion_  → minions
+        The rule is "has at least one trait". Across Sets 16-18 every real
+        champion has traits, while every prop CDragon also lists (anvils,
+        tomes, chests, trackers, PvE monsters, training dummies) has none.
 
-        Playable units always have:
-          - cost >= 1  (0-cost = token/summon)
-          - at least one trait (boss/encounter units have none)
+        Cost is deliberately NOT checked: new sets add new cost tiers (Set 19
+        has 7-cost units), and any cost window would silently drop them.
+
+        Traitless units that still reach boards (summons like Bia & Bayin) are
+        kept in ``PatchData.extra_units`` and promoted into the roster by the
+        aggregator once they are actually seen in matches.
         """
         if not api_name:
             return False
-
-        lower = api_name.lower()
-        # Units that are normally non-playable but CAN reach a player board via
-        # Set 17 mechanics — keep them so comps/items resolve their icons and
-        # they're selectable. They have no traits, so the frontend still sorts
-        # them after real champions.
-        #
-        # NOTE: Apex Primordian (TFT17_Enemy_Aatrox) is intentionally NOT here.
-        # norm_unit() strips the full "TFT\w+_" prefix, so it collapses to the
-        # same key ("aatrox") as the real Aatrox champion — including it
-        # overwrites Aatrox's name/icon and merges its stats. Distinguishing
-        # them would require changing norm_unit across the whole pipeline.
-        playable_specials = {
-            "tft17_summon",           # Bia & Bayin — spawned at Shepherd (3+)
-            "tft17_pve_elderdragon",  # Cosmic Elder Dragon — via Bard's ability
-        }
-        if lower in playable_specials:
-            return True
-
-        non_playable_substrings = (
-            "_enemy_", "_npc_", #"_summon_",
-            "_monster_", "_item_", "_minion_",
-        )
-        if any(s in lower for s in non_playable_substrings):
-            return False
-
-        # Specific board props CDragon lists as champions but aren't selectable.
-        non_playable_ids = {
-            "tft9_slime_crab",  # Rift Scuttler
-        }
-        if lower in non_playable_ids:
-            return False
-
-        # Real champions are cost 1–5. Everything else in the champions list
-        # (0-cost tokens; cost 8 anvils/tomes; cost 11 chests, PvE & lobby
-        # props like the Mercenary Chest and Timebreaker) is not playable.
-        # Note: Golem / Training Dummy / Mini Black Hole are cost 1, so they
-        # remain in the roster (the frontend sorts them after real champions).
-        cost = champion.get("cost") or 0
-        if cost < 1 or cost > 5:
-            return False
-
-        # Encounter/boss units have no traits
-        # traits = [t for t in (champion.get("traits") or []) if t]
-        # if not traits:
-        #     return False
-
-        return True
+        return any(t for t in (champion.get("traits") or []))
 
     @staticmethod
-    def _parse_units(champions: list[dict]) -> list[UnitModel]:
-        units = []
+    def _to_unit(c: dict) -> UnitModel:
+        api_name = c.get("apiName") or ""
+        return UnitModel(
+            id=api_name,
+            name=c.get("name") or _strip_prefix(api_name),
+            cost=c.get("cost") or 0,
+            traits=[t for t in (c.get("traits") or []) if t],
+            icon=c.get("squareIcon") or "",
+        )
+
+    @staticmethod
+    def _parse_units(champions: list[dict]) -> tuple[list[UnitModel], list[UnitModel]]:
+        """Split a set's champions into (playable roster, traitless extras)."""
+        units: list[UnitModel] = []
+        extras: list[UnitModel] = []
         for c in champions:
             api_name = c.get("apiName") or ""
-            if not CDragonClient._is_playable_unit(api_name, c):
+            if not api_name or not c.get("name"):
                 continue
-            units.append(
-                UnitModel(
-                    id=api_name,
-                    name=c.get("name") or _strip_prefix(api_name),
-                    cost=c.get("cost") or 0,
-                    traits=[t for t in (c.get("traits") or []) if t],
-                    icon=c.get("squareIcon") or "",
-                )
-            )
-        return units
+            target = units if CDragonClient._is_playable_unit(api_name, c) else extras
+            target.append(CDragonClient._to_unit(c))
+        return units, extras
 
     @staticmethod
     def _parse_traits(traits: list[dict]) -> list[TraitModel]:
